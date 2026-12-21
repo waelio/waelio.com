@@ -3,16 +3,27 @@ import { createRoot } from "react-dom/client";
 import type { ReactNode } from "react";
 import { disableWaelioRuntimeCaching } from "./shared/browser-runtime.ts";
 import { useThemeMode } from "./shared/theme.ts";
-import { ALL_PACKAGE_NAMES, getSitePackageMeta, isSitePackage, PEACE2074_PACKAGE_NAME, PINNED_PACKAGE_NAMES } from "./package-marketing.ts";
+import {
+    ALL_PACKAGE_NAMES,
+    getSitePackageMeta,
+    isSitePackage,
+    PEACE2074_PACKAGE_NAME,
+} from "./package-marketing.ts";
 import { fetchPeace2074DownloadStats } from "./peace2074-stats.ts";
+import {
+    buildPackageStatsSummary,
+    fetchNpmPackageDownloads,
+    fetchNpmRegistryMeta,
+    type NpmRepository,
+    type PackageStatsItem,
+    type StatsSummaryResponse,
+} from "./shared/package-stats.ts";
 import { PackageGridCard } from "./package-grid-card.tsx";
 import {
     PackageLandingError,
     PackageLandingLoading,
     PackageLandingPage,
 } from "./package-landing-page.tsx";
-
-type NpmRepository = { url?: string } | null;
 
 interface NpmMeta {
     name: string;
@@ -21,6 +32,7 @@ interface NpmMeta {
     homepage?: string;
     repository?: NpmRepository;
     downloadsWeek?: number;
+    downloadsTotal?: number;
     keywords?: string[];
     license?: string;
     hasTypes?: boolean;
@@ -35,11 +47,10 @@ type PackageState =
 interface PackageDefinition {
     key: string;
     title: string;
-    load: () => Promise<NpmMeta>;
 }
 
-const NPM_MAINTAINER = "waelio";
 const LOADING_PACKAGE_STATE: PackageState = { status: "loading" };
+const STATS_STORAGE_KEY = "waelio-stats-summary-v2";
 
 function buildPackageDefinitions(names: string[]): PackageDefinition[] {
     const seen = new Set<string>();
@@ -51,161 +62,139 @@ function buildPackageDefinitions(names: string[]): PackageDefinition[] {
         }
 
         seen.add(normalizedName);
-        return [{
-            key: normalizedName,
-            title: normalizedName,
-            load: () => loadPackage(normalizedName),
-        }];
+        return [{ key: normalizedName, title: normalizedName }];
     });
 }
 
 const FALLBACK_PACKAGE_DEFINITIONS = buildPackageDefinitions([...ALL_PACKAGE_NAMES]);
 
 function buildInitialPackageState(definitions: PackageDefinition[]): Record<string, PackageState> {
-    return Object.fromEntries(definitions.map(({ key }) => [key, LOADING_PACKAGE_STATE])) as Record<string, PackageState>;
+    return Object.fromEntries(
+        definitions.map(({ key }) => [key, LOADING_PACKAGE_STATE]),
+    ) as Record<string, PackageState>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null;
+function readCachedSummary(): StatsSummaryResponse | null {
+    try {
+        const raw = localStorage.getItem(STATS_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<StatsSummaryResponse>;
+        if (parsed && parsed.ok === true && Array.isArray(parsed.packages) && parsed.packages.length > 0) {
+            return parsed as StatsSummaryResponse;
+        }
+        return null;
+    } catch {
+        return null;
+    }
 }
 
-function readString(record: Record<string, unknown>, key: string): string | undefined {
-    const value = record[key];
-    return typeof value === "string" ? value : undefined;
+function writeCachedSummary(summary: StatsSummaryResponse): void {
+    try {
+        localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(summary));
+    } catch {
+        // Ignore storage quota or private browsing errors.
+    }
 }
 
-function readRecord(record: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
-    const value = record[key];
-    return isRecord(value) ? value : undefined;
-}
+function summaryToStates(summary: StatsSummaryResponse): {
+    definitions: PackageDefinition[];
+    packages: Record<string, PackageState>;
+} {
+    const definitions = buildPackageDefinitions(summary.packages.map((pkg) => pkg.name));
+    const packages: Record<string, PackageState> = {};
 
-function readStringArray(record: Record<string, unknown>, key: string): string[] | undefined {
-    const value = record[key];
-    if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-        return undefined;
+    for (const item of summary.packages) {
+        const meta: NpmMeta = {
+            name: item.name,
+            description: item.description,
+            version: item.version,
+            homepage: item.homepage,
+            repository: item.repository,
+            downloadsWeek: item.downloadsWeek,
+            downloadsTotal: item.downloadsTotal,
+            keywords: item.keywords,
+            license: item.license,
+            hasTypes: item.hasTypes,
+        };
+        if (item.readme !== undefined) {
+            meta.readme = item.readme;
+        }
+        packages[item.name] = { status: "loaded", meta };
     }
 
-    return value;
+    return { definitions, packages };
 }
 
-function normalizeRepository(value: unknown): NpmRepository {
-    if (typeof value === "string") {
-        return { url: value };
+async function fetchStatsSummaryFromApi(): Promise<StatsSummaryResponse | null> {
+    try {
+        const response = await fetch("/api/stats", {
+            cache: "no-cache",
+            headers: { Accept: "application/json" },
+        });
+        const contentType = response.headers.get("content-type") ?? "";
+        if (!response.ok || !contentType.includes("application/json")) {
+            return null;
+        }
+        const payload = (await response.json()) as Partial<StatsSummaryResponse>;
+        if (payload && payload.ok === true && Array.isArray(payload.packages) && payload.packages.length > 0) {
+            return payload as StatsSummaryResponse;
+        }
+        return null;
+    } catch {
+        return null;
     }
-
-    if (isRecord(value)) {
-        const url = readString(value, "url");
-        return url ? { url } : {};
-    }
-
-    return null;
 }
 
-async function loadPackage(name: string): Promise<NpmMeta> {
+async function loadSinglePackage(name: string, cachedItem?: PackageStatsItem): Promise<NpmMeta> {
     const siteMeta = getSitePackageMeta(name);
     if (siteMeta) {
         if (name === PEACE2074_PACKAGE_NAME) {
             const stats = await fetchPeace2074DownloadStats();
-            return { ...siteMeta, downloadsWeek: stats.downloadsWeek };
+            return {
+                ...siteMeta,
+                downloadsWeek: stats.downloadsWeek || cachedItem?.downloadsWeek || 0,
+                downloadsTotal: Math.max(stats.downloadsTotal, stats.downloadsWeek, cachedItem?.downloadsTotal ?? 0),
+            };
         }
-        return siteMeta;
+        return { ...siteMeta, downloadsWeek: 0, downloadsTotal: 0 };
     }
 
-    const [meta, downloads, peace2074Stats] = await Promise.all([
-        fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, { cache: "no-store" }).then(async (response) => {
-            if (!response.ok) {
-                throw new Error(`registry: ${response.status}`);
-            }
+    const registryMeta = await fetchNpmRegistryMeta(name, true);
+    if (!registryMeta) {
+        throw new Error(`Could not load npm metadata for ${name}`);
+    }
 
-            return await response.json() as unknown;
-        }),
-        (() => {
-            // `last-week` = previous calendar Sun–Sat: completely static all week.
-            // Use a rolling 7-day range ending yesterday so the number changes daily.
-            const yesterday = new Date();
-            yesterday.setDate(yesterday.getDate() - 1);
-            const weekAgo = new Date(yesterday);
-            weekAgo.setDate(yesterday.getDate() - 6);
-            const fmt = (d: Date) =>
-                `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-            const range = `${fmt(weekAgo)}:${fmt(yesterday)}`;
-            return fetch(`https://api.npmjs.org/downloads/point/${range}/${encodeURIComponent(name)}`, { cache: "no-store" });
-        })()
-            .then(async (response) => {
-                if (!response.ok) {
-                    throw new Error(`downloads: ${response.status}`);
-                }
+    let downloadsWeek = cachedItem?.downloadsWeek;
+    let downloadsTotal = cachedItem?.downloadsTotal;
 
-                return await response.json() as unknown;
-            })
-            .catch(() => ({ downloads: 0 })),
-        fetchPeace2074DownloadStats(),
-    ]);
+    if (downloadsWeek === undefined || downloadsTotal === undefined) {
+        const downloads = await fetchNpmPackageDownloads(name, registryMeta.created, {});
+        if (downloads) {
+            downloadsWeek = downloads.downloadsWeek;
+            downloadsTotal = downloads.downloadsTotal;
+        }
+    }
 
-    const metaRecord = isRecord(meta) ? meta : {};
-    const downloadsRecord = isRecord(downloads) ? downloads : {};
-    const distTags = readRecord(metaRecord, "dist-tags") ?? {};
-    const versions = readRecord(metaRecord, "versions") ?? {};
-    const latest = readString(distTags, "latest") || Object.keys(versions).pop() || "";
-    const versionMeta = readRecord(versions, latest) ?? {};
-    const hasTypes = Boolean(versionMeta.types || versionMeta.typings);
-    const license = readString(versionMeta, "license") || readString(metaRecord, "license") || "";
-    const homepage = readString(versionMeta, "homepage") || readString(metaRecord, "homepage") || "";
-    const repository = normalizeRepository(versionMeta.repository ?? metaRecord.repository ?? null);
-    const keywords = readStringArray(versionMeta, "keywords") ?? readStringArray(metaRecord, "keywords") ?? [];
-    const readme = readString(metaRecord, "readme") || readString(versionMeta, "readme") || "";
-
-    const npmDownloadsWeek = Number(downloadsRecord.downloads ?? 0);
-    const peace2074DownloadsWeek = name === "@waelio/realdb" ? peace2074Stats.downloadsWeek : 0;
-
-    return {
-        name: readString(metaRecord, "name") || name,
-        description: readString(versionMeta, "description") || readString(metaRecord, "description") || "",
-        version: latest,
-        homepage,
-        repository,
-        downloadsWeek: npmDownloadsWeek + peace2074DownloadsWeek,
-        keywords,
-        license,
-        hasTypes,
-        readme,
+    const meta: NpmMeta = {
+        name: registryMeta.name,
+        description: registryMeta.description,
+        version: registryMeta.version,
+        homepage: registryMeta.homepage,
+        repository: registryMeta.repository,
+        downloadsWeek: downloadsWeek ?? 0,
+        downloadsTotal: downloadsTotal ?? 0,
+        keywords: registryMeta.keywords,
+        license: registryMeta.license,
+        hasTypes: registryMeta.hasTypes,
     };
+    if (registryMeta.readme !== undefined) {
+        meta.readme = registryMeta.readme;
+    }
+    return meta;
 }
 
-async function loadMaintainerPackageNames(maintainer: string): Promise<string[]> {
-    const response = await fetch(
-        `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(`maintainer:${maintainer}`)}&size=250`,
-        { cache: "no-store" },
-    );
-
-    if (!response.ok) {
-        throw new Error(`maintainer search: ${response.status}`);
-    }
-
-    const payload = await response.json() as unknown;
-    const payloadRecord = isRecord(payload) ? payload : {};
-    const objects = Array.isArray(payloadRecord.objects) ? payloadRecord.objects : [];
-    const names = objects
-        .map((entry) => {
-            if (!isRecord(entry)) {
-                return undefined;
-            }
-
-            const packageRecord = readRecord(entry, "package");
-            return packageRecord ? readString(packageRecord, "name") : undefined;
-        })
-        .filter((name): name is string => Boolean(name));
-
-    const uniqueNames = [...new Set(names)];
-    if (uniqueNames.length === 0) {
-        throw new Error(`No npm packages found for ${maintainer}`);
-    }
-
-    return uniqueNames;
-}
-
-function formatDownloads(downloadsWeek: number | undefined): string {
-    return new Intl.NumberFormat().format(downloadsWeek ?? 0);
+function formatDownloads(count: number | undefined): string {
+    return new Intl.NumberFormat().format(count ?? 0);
 }
 
 function isLoadedPackageState(state: PackageState): state is Extract<PackageState, { status: "loaded" }> {
@@ -224,14 +213,17 @@ function weeklyDownloads(packages: Record<string, PackageState>, key: string): n
     return -1;
 }
 
-function mergePackageDefinitions(names: string[]): PackageDefinition[] {
-    const mergedNames = [...PINNED_PACKAGE_NAMES, ...names.filter((name) => !isSitePackage(name))];
-    return buildPackageDefinitions(mergedNames);
+function totalDownloads(packages: Record<string, PackageState>, key: string): number {
+    const state = packages[key];
+    if (state?.status === "loaded") {
+        return state.meta.downloadsTotal ?? 0;
+    }
+    return -1;
 }
 
-type PackageSortMode = "downloads" | "name";
+type PackageSortMode = "downloads" | "all-time" | "name";
 
-/** One list for every package — sorted by downloads or name. */
+/** One list for every package — sorted by weekly downloads, all-time downloads, or name. */
 function orderPackageDefinitions(
     definitions: PackageDefinition[],
     packages: Record<string, PackageState>,
@@ -239,6 +231,12 @@ function orderPackageDefinitions(
 ): PackageDefinition[] {
     if (sortMode === "name") {
         return [...definitions].sort((a, b) => a.key.localeCompare(b.key));
+    }
+
+    if (sortMode === "all-time") {
+        return [...definitions].sort(
+            (a, b) => totalDownloads(packages, b.key) - totalDownloads(packages, a.key),
+        );
     }
 
     return [...definitions].sort(
@@ -280,7 +278,7 @@ function computeDownloadRanks(
             key: definition.key,
             downloads: weeklyDownloads(packages, definition.key),
         }))
-        .filter((entry) => entry.downloads >= 0)
+        .filter((entry) => entry.downloads > 0)
         .sort((a, b) => b.downloads - a.downloads);
 
     const ranks = new Map<string, number>();
@@ -293,6 +291,7 @@ function computeDownloadRanks(
 function DownloadsSummary(props: {
     packageDefinitions: PackageDefinition[];
     packages: Record<string, PackageState>;
+    weekRange: { start: string; end: string } | null;
 }): ReactNode {
     const states = props.packageDefinitions.map((definition) => props.packages[definition.key] ?? LOADING_PACKAGE_STATE);
     const loadedStates = states.filter(isLoadedPackageState);
@@ -301,21 +300,42 @@ function DownloadsSummary(props: {
         (sum, state) => sum + (state.meta.downloadsWeek ?? 0),
         0,
     );
+    const totalAllTimeDownloads = loadedStates.reduce(
+        (sum, state) => sum + (state.meta.downloadsTotal ?? 0),
+        0,
+    );
+    const npmPackageCount = props.packageDefinitions.filter((d) => !isSitePackage(d.key)).length;
     const allLoaded = loadedStates.length === props.packageDefinitions.length;
+
+    const rangeLabel = props.weekRange
+        ? `${props.weekRange.start} to ${props.weekRange.end} UTC`
+        : "rolling 7-day UTC window";
+
     const caption = allLoaded
-        ? `${props.packageDefinitions.length} packages counted from npm last week`
-        : `${loadedStates.length}/${props.packageDefinitions.length} packages loaded so far`;
+        ? `${npmPackageCount} npm packages + peace2074.com · each counted once`
+        : `${loadedStates.length}/${props.packageDefinitions.length} packages loaded`;
     const meta = errorCount > 0
         ? `${errorCount} package${errorCount === 1 ? "" : "s"} could not be loaded right now.`
-        : "Total from the package cards below.";
+        : `Weekly window: ${rangeLabel}.`;
 
     return (
         <section className="summary-card" aria-label="Total downloads summary">
             <div className="summary-eyebrow">Combined downloads</div>
-            <div className="summary-value">
-                {loadedStates.length > 0 ? formatDownloads(totalWeeklyDownloads) : "Loading…"}
+            <div className="summary-metrics">
+                <div className="summary-metric">
+                    <div className="summary-metric-label">All-time total</div>
+                    <div className="summary-value">
+                        {loadedStates.length > 0 ? formatDownloads(totalAllTimeDownloads) : "Loading…"}
+                    </div>
+                </div>
+                <div className="summary-metric">
+                    <div className="summary-metric-label">Last 7 days (UTC)</div>
+                    <div className="summary-value summary-value-secondary">
+                        {loadedStates.length > 0 ? formatDownloads(totalWeeklyDownloads) : "Loading…"}
+                    </div>
+                </div>
             </div>
-            <div className="summary-caption">Weekly downloads — npm plus peace2074.com offline recitation</div>
+            <div className="summary-caption">Verified npm downloads plus peace2074.com app activity</div>
             <div className="summary-meta">{caption} · {meta}</div>
         </section>
     );
@@ -330,7 +350,7 @@ function HeroIntro(): ReactNode {
                 The <strong>@waelio</strong> ecosystem — focused npm packages for local state, sync, messaging, and tooling.
                 No bloat, no lock-in. Install what you need, ship faster.
             </p>
-            <div className="hero-note">Published on npm · sorted by weekly downloads · filter or sort below.</div>
+            <div className="hero-note">Published on npm · sorted by downloads · filter or sort below.</div>
         </section>
     );
 }
@@ -351,14 +371,32 @@ function App(): ReactNode {
     const specificPackageName = parsePackageNameFromPath(path);
     const isPackageRoute = specificPackageName !== null;
 
-    const initialDefinitions = specificPackageName
-        ? buildPackageDefinitions([specificPackageName])
-        : FALLBACK_PACKAGE_DEFINITIONS;
+    const cachedInitialSummary = useMemo(
+        () => (isPackageRoute ? null : readCachedSummary()),
+        [isPackageRoute],
+    );
+
+    const initialDefinitions = useMemo(() => {
+        if (specificPackageName) {
+            return buildPackageDefinitions([specificPackageName]);
+        }
+        if (cachedInitialSummary) {
+            return summaryToStates(cachedInitialSummary).definitions;
+        }
+        return FALLBACK_PACKAGE_DEFINITIONS;
+    }, [specificPackageName, cachedInitialSummary]);
 
     const [packageDefinitions, setPackageDefinitions] = useState<PackageDefinition[]>(initialDefinitions);
-    const [packages, setPackages] = useState<Record<string, PackageState>>(() => (
-        buildInitialPackageState(initialDefinitions)
-    ));
+    const [packages, setPackages] = useState<Record<string, PackageState>>(() => {
+        if (cachedInitialSummary && !isPackageRoute) {
+            return summaryToStates(cachedInitialSummary).packages;
+        }
+        return buildInitialPackageState(initialDefinitions);
+    });
+    const [weekRange, setWeekRange] = useState<{ start: string; end: string } | null>(
+        () => cachedInitialSummary?.weekRange ?? null,
+    );
+
     const { theme, setTheme, themeOptions } = useThemeMode();
     const [filterQuery, setFilterQuery] = useState("");
     const [sortMode, setSortMode] = useState<PackageSortMode>("downloads");
@@ -380,56 +418,77 @@ function App(): ReactNode {
     useEffect(() => {
         let cancelled = false;
 
-        const loadAllPackages = async () => {
-            let definitions = specificPackageName
-                ? buildPackageDefinitions([specificPackageName])
-                : FALLBACK_PACKAGE_DEFINITIONS;
+        const loadAll = async () => {
+            if (specificPackageName) {
+                const defs = buildPackageDefinitions([specificPackageName]);
+                setPackageDefinitions(defs);
+                setPackages(buildInitialPackageState(defs));
 
-            if (!specificPackageName) {
                 try {
-                    const maintainerPackageNames = await loadMaintainerPackageNames(NPM_MAINTAINER);
-                    definitions = mergePackageDefinitions(maintainerPackageNames);
-                } catch {
-                    // Keep the fallback list if npm maintainer search is unavailable.
-                }
-            }
-
-            if (cancelled) {
-                return;
-            }
-
-            setPackageDefinitions(definitions);
-            setPackages(buildInitialPackageState(definitions));
-
-            await Promise.all(definitions.map(async (definition) => {
-                try {
-                    const meta = await definition.load();
-                    if (cancelled) {
-                        return;
+                    const cachedSummary = readCachedSummary() ?? (await fetchStatsSummaryFromApi());
+                    if (cachedSummary) {
+                        writeCachedSummary(cachedSummary);
                     }
-
-                    setPackages((current) => ({
-                        ...current,
-                        [definition.key]: { status: "loaded", meta },
-                    }));
+                    const cachedItem = cachedSummary?.packages.find((item) => item.name === specificPackageName);
+                    const meta = await loadSinglePackage(specificPackageName, cachedItem);
+                    if (cancelled) return;
+                    setPackages({ [specificPackageName]: { status: "loaded", meta } });
                 } catch (error) {
-                    if (cancelled) {
-                        return;
-                    }
-
-                    setPackages((current) => ({
-                        ...current,
-                        [definition.key]: {
+                    if (cancelled) return;
+                    setPackages({
+                        [specificPackageName]: {
                             status: "error",
                             error: error instanceof Error ? error.message : String(error),
                         },
-                    }));
+                    });
                 }
-            }));
+                return;
+            }
+
+            // Homepage: prefer server-cached /api/stats (1 fast request, no npm 429s).
+            const apiSummary = await fetchStatsSummaryFromApi();
+            if (cancelled) return;
+
+            if (apiSummary) {
+                writeCachedSummary(apiSummary);
+                const next = summaryToStates(apiSummary);
+                setPackageDefinitions(next.definitions);
+                setPackages(next.packages);
+                setWeekRange(apiSummary.weekRange);
+                return;
+            }
+
+            // Fallback when /api/stats is unavailable (e.g. static file preview).
+            try {
+                const previousSummary = readCachedSummary();
+                const built = await buildPackageStatsSummary({
+                    previousSummary,
+                    pacingMs: 120,
+                });
+                if (cancelled) return;
+                writeCachedSummary(built.summary);
+                const next = summaryToStates(built.summary);
+                setPackageDefinitions(next.definitions);
+                setPackages(next.packages);
+                setWeekRange(built.summary.weekRange);
+            } catch (error) {
+                if (cancelled) return;
+                const message = error instanceof Error ? error.message : String(error);
+                setPackages((current) => {
+                    const hasAnyLoaded = Object.values(current).some(isLoadedPackageState);
+                    if (hasAnyLoaded) return current;
+                    return Object.fromEntries(
+                        FALLBACK_PACKAGE_DEFINITIONS.map(({ key }) => [
+                            key,
+                            { status: "error", error: message } satisfies PackageState,
+                        ]),
+                    );
+                });
+            }
         };
 
         void disableWaelioRuntimeCaching();
-        void loadAllPackages();
+        void loadAll();
 
         return () => {
             cancelled = true;
@@ -447,6 +506,8 @@ function App(): ReactNode {
     const packageState = specificPackageName
         ? packages[specificPackageName] ?? LOADING_PACKAGE_STATE
         : null;
+
+    const npmPackageCount = packageDefinitions.filter((d) => !isSitePackage(d.key)).length;
 
     return (
         <>
@@ -466,7 +527,7 @@ function App(): ReactNode {
                         {isPackageRoute ? (
                             <a href="/" className="nav-link">← All packages</a>
                         ) : (
-                            `${packageDefinitions.length} npm packages · click to open`
+                            `${npmPackageCount} npm packages · click to open`
                         )}
                     </span>
                     <div className="theme-switcher" role="group" aria-label="Choose theme">
@@ -491,9 +552,13 @@ function App(): ReactNode {
             </header>
 
             {!isPackageRoute && (
-            <div className="page-shell">
-                        <HeroIntro />
-                        <DownloadsSummary packageDefinitions={packageDefinitions} packages={packages} />
+                <div className="page-shell">
+                    <HeroIntro />
+                    <DownloadsSummary
+                        packageDefinitions={packageDefinitions}
+                        packages={packages}
+                        weekRange={weekRange}
+                    />
                 </div>
             )}
 
@@ -507,46 +572,47 @@ function App(): ReactNode {
                     )}
                     {packageState.status === "loaded" && (
                         <PackageLandingPage meta={packageState.meta} />
-                )}
-            </div>
+                    )}
+                </div>
             ) : !isPackageRoute ? (
                 <>
-                <div className="container package-grid-toolbar" aria-label="Package filters">
-                    <label className="package-grid-filter">
-                        <span className="package-grid-toolbar-label">Filter</span>
-                        <input
-                            type="search"
-                            value={filterQuery}
-                            onChange={(event) => setFilterQuery(event.target.value)}
-                            placeholder="Name or description…"
-                            aria-label="Filter packages"
-                        />
-                    </label>
-                    <label className="package-grid-sort">
-                        <span className="package-grid-toolbar-label">Sort</span>
-                        <select
-                            value={sortMode}
-                            onChange={(event) => setSortMode(event.target.value as PackageSortMode)}
-                            aria-label="Sort packages"
-                        >
-                            <option value="downloads">Weekly downloads</option>
-                            <option value="name">Name (A–Z)</option>
-                        </select>
-                    </label>
-                    <span className="package-grid-count muted">
-                        {visibleDefinitions.length} package{visibleDefinitions.length === 1 ? "" : "s"}
-                    </span>
-                </div>
-                <div className="container package-grid">
-                    {visibleDefinitions.map((definition) => (
-                        <PackageGridCard
-                            key={definition.key}
-                            title={definition.title}
-                            state={packages[definition.key] ?? LOADING_PACKAGE_STATE}
-                            downloadRank={downloadRanks.get(definition.key)}
-                        />
-                ))}
-            </div>
+                    <div className="container package-grid-toolbar" aria-label="Package filters">
+                        <label className="package-grid-filter">
+                            <span className="package-grid-toolbar-label">Filter</span>
+                            <input
+                                type="search"
+                                value={filterQuery}
+                                onChange={(event) => setFilterQuery(event.target.value)}
+                                placeholder="Name or description…"
+                                aria-label="Filter packages"
+                            />
+                        </label>
+                        <label className="package-grid-sort">
+                            <span className="package-grid-toolbar-label">Sort</span>
+                            <select
+                                value={sortMode}
+                                onChange={(event) => setSortMode(event.target.value as PackageSortMode)}
+                                aria-label="Sort packages"
+                            >
+                                <option value="downloads">Weekly downloads</option>
+                                <option value="all-time">All-time downloads</option>
+                                <option value="name">Name (A–Z)</option>
+                            </select>
+                        </label>
+                        <span className="package-grid-count muted">
+                            {visibleDefinitions.length} package{visibleDefinitions.length === 1 ? "" : "s"}
+                        </span>
+                    </div>
+                    <div className="container package-grid">
+                        {visibleDefinitions.map((definition) => (
+                            <PackageGridCard
+                                key={definition.key}
+                                title={definition.title}
+                                state={packages[definition.key] ?? LOADING_PACKAGE_STATE}
+                                downloadRank={downloadRanks.get(definition.key)}
+                            />
+                        ))}
+                    </div>
                 </>
             ) : null}
 

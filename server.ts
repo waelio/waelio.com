@@ -25,6 +25,12 @@ import type {
     MeResponse,
 } from "./src/shared/auth.ts";
 import type { AgentConfigResponse } from "./src/shared/agent.ts";
+import {
+    buildPackageStatsSummary,
+    getUtcWeekWindow,
+    type HistoricalYearCache,
+    type StatsSummaryResponse,
+} from "./src/shared/package-stats.ts";
 
 const ROOT_DIR = fileURLToPath(new URL(".", import.meta.url));
 loadEnvFile(ROOT_DIR);
@@ -33,6 +39,10 @@ const PORT = Number(process.env.PORT) || 3333;
 const PUBLIC_DIR = join(ROOT_DIR, "public");
 const GOOGLE_CLIENT_ID = getGoogleClientId();
 const ALLOWED_EMAILS = getAllowedEmails();
+const STATS_CACHE_TTL_MS = 60 * 60 * 1000;
+
+let cachedStatsSummary: StatsSummaryResponse | null = null;
+let cachedHistoricalYears: HistoricalYearCache | null = null;
 
 const MIME: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
@@ -406,6 +416,47 @@ const server = createServer(async (req, res) => {
         }
 
         sendJson(res, 200, { result: add(a, b) });
+        return;
+    }
+
+    if (path === "/api/stats" && req.method === "GET") {
+        const forceRefresh = requestUrl.searchParams.get("refresh") === "1";
+        const currentUtcEnd = getUtcWeekWindow().end;
+        const cachedAgeMs = cachedStatsSummary?.updatedAt
+            ? Math.max(0, Date.now() - Date.parse(cachedStatsSummary.updatedAt))
+            : Number.POSITIVE_INFINITY;
+
+        if (!forceRefresh && cachedStatsSummary && cachedStatsSummary.weekRange.end === currentUtcEnd && cachedAgeMs < STATS_CACHE_TTL_MS) {
+            sendJson(res, 200, cachedStatsSummary, {
+                "Cache-Control": "public, max-age=300",
+                "X-Stats-Cache": "HIT",
+            });
+            return;
+        }
+
+        try {
+            const result = await buildPackageStatsSummary({
+                previousSummary: cachedStatsSummary,
+                historicalYears: cachedHistoricalYears,
+                pacingMs: 80,
+            });
+            cachedStatsSummary = result.summary;
+            cachedHistoricalYears = result.historicalYears;
+            sendJson(res, 200, result.summary, {
+                "Cache-Control": "public, max-age=300",
+                "X-Stats-Cache": "MISS",
+            });
+        } catch (error) {
+            if (cachedStatsSummary) {
+                sendJson(res, 200, cachedStatsSummary, {
+                    "Cache-Control": "public, max-age=60",
+                    "X-Stats-Cache": "FALLBACK",
+                });
+                return;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            sendJson(res, 502, { error: `Failed to load stats: ${message}` } satisfies ApiErrorResponse);
+        }
         return;
     }
 

@@ -3,11 +3,20 @@ import { getSitePackageConfig, isSitePackage, packageLink } from "./package-mark
 
 type PackageState =
     | { status: "loading" }
-    | { status: "loaded"; meta: { name: string; description?: string; version?: string; downloadsWeek?: number } }
+    | {
+        status: "loaded";
+        meta: {
+            name: string;
+            description?: string;
+            version?: string;
+            downloadsWeek?: number;
+            downloadsTotal?: number;
+        };
+    }
     | { status: "error"; error: string };
 
-function formatDownloads(downloadsWeek: number | undefined): string {
-    return new Intl.NumberFormat().format(downloadsWeek ?? 0);
+function formatDownloads(count: number | undefined): string {
+    return new Intl.NumberFormat().format(count ?? 0);
 }
 
 function downloadBadge(downloadRank: number | undefined, loaded: boolean): string | null {
@@ -26,7 +35,7 @@ function downloadBadge(downloadRank: number | undefined, loaded: boolean): strin
 export function PackageGridCard(props: {
     title: string;
     state: PackageState;
-    downloadRank?: number;
+    downloadRank?: number | undefined;
 }): ReactNode {
     const { title, state, downloadRank } = props;
     const href = packageLink(title);
@@ -63,6 +72,8 @@ export function PackageGridCard(props: {
     }
 
     const { meta } = state;
+    const showTotal = typeof meta.downloadsTotal === "number" && meta.downloadsTotal > 0;
+    const showWeekly = !sitePackage || (meta.downloadsWeek ?? 0) > 0;
 
     return (
         <a
@@ -77,8 +88,9 @@ export function PackageGridCard(props: {
             </div>
             <p className="package-grid-card-desc">{meta.description || "Open package page for details."}</p>
             <div className="package-grid-card-meta">
-                <span>v{meta.version || "—"}</span>
-                <span>{formatDownloads(meta.downloadsWeek)}/wk</span>
+                <span>{sitePackage ? (siteConfig?.metaRight ?? "Web app") : `v${meta.version || "—"}`}</span>
+                {showWeekly && <span>{formatDownloads(meta.downloadsWeek)}/wk</span>}
+                {showTotal && <span>{formatDownloads(meta.downloadsTotal)} total</span>}
             </div>
             <span className="package-grid-card-cta">
                 {sitePackage

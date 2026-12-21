@@ -308,12 +308,37 @@ h1 {
   color: var(--wa-accent-strong);
 }
 
+.summary-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem 1.5rem;
+  margin-top: 0.55rem;
+}
+
+.summary-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.summary-metric-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--wa-text-subtle);
+}
+
 .summary-value {
-  margin-top: 0.35rem;
-  font-size: clamp(2.2rem, 4vw, 3.4rem);
-  line-height: 1;
+  margin-top: 0.1rem;
+  font-size: clamp(2.1rem, 4vw, 3.2rem);
+  line-height: 1.05;
   font-weight: 800;
   color: var(--wa-text-strong);
+}
+
+.summary-value-secondary {
+  color: var(--wa-accent-strong);
 }
 
 .summary-caption {
@@ -2516,7 +2541,8 @@ a:hover {
 
 .package-grid-card-meta {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
   font-size: 0.82rem;
   color: var(--wa-text-subtle);
   font-weight: 600;

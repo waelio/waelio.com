@@ -10,6 +10,7 @@ interface NpmMeta {
     homepage?: string;
     repository?: { url?: string } | null;
     downloadsWeek?: number;
+    downloadsTotal?: number;
     keywords?: string[];
     license?: string;
     hasTypes?: boolean;
@@ -136,23 +137,29 @@ export function PackageLandingPage(props: { meta: NpmMeta }): ReactNode {
                     <div className="package-landing-stat">
                         <span className="package-landing-stat-label">
                             {sitePackage && meta.name === "peace2074.com"
-                                ? "Offline downloads / week"
-                                : marketing.productionProof
-                                    ? "npm + production / week"
-                                    : sitePackage
-                                        ? "Access"
-                                        : "Downloads / week"}
+                                ? "Weekly activity (UTC)"
+                                : sitePackage
+                                    ? "Access"
+                                    : "Weekly downloads (UTC)"}
                         </span>
                         <span className="package-landing-stat-value">
                             {sitePackage && meta.name === "peace2074.com"
-                                ? `${formatDownloads(meta.downloadsWeek)} real uses this week (Quran reads + offline downloads on peace2074.com)`
-                                : marketing.productionProof
-                                    ? `${formatDownloads(meta.downloadsWeek)} (npm installs + peace2074.com offline activity)`
-                                    : sitePackage
-                                        ? "Home screen"
-                                        : formatDownloads(meta.downloadsWeek)}
+                                ? `${formatDownloads(meta.downloadsWeek)} this week`
+                                : sitePackage
+                                    ? "Home screen"
+                                    : formatDownloads(meta.downloadsWeek)}
                         </span>
                     </div>
+                    {(!sitePackage || meta.name === "peace2074.com") && (
+                        <div className="package-landing-stat">
+                            <span className="package-landing-stat-label">
+                                {sitePackage ? "All-time activity" : "All-time downloads"}
+                            </span>
+                            <span className="package-landing-stat-value">
+                                {formatDownloads(meta.downloadsTotal)}
+                            </span>
+                        </div>
+                    )}
                     <div className="package-landing-stat">
                         <span className="package-landing-stat-label">License</span>
                         <span className="package-landing-stat-value">{meta.license || "—"}</span>
