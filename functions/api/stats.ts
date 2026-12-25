@@ -6,9 +6,11 @@
  */
 import { json, methodNotAllowed } from "../_helpers.ts";
 import type { CFContext } from "../env.ts";
+import { isExcludedPackage } from "../../src/package-marketing.ts";
 import {
     buildPackageStatsSummary,
     getUtcWeekWindow,
+    sanitizeStatsSummary,
     type HistoricalYearCache,
     type StatsSummaryResponse,
 } from "../../src/shared/package-stats.ts";
@@ -70,6 +72,11 @@ export const onRequest: PagesFunction<CFContext["env"]> = async (context) => {
         readKvJson<HistoricalYearCache>(kv, KV_YEARS_KEY),
     ]);
 
+    const cachedHasExcluded = Boolean(
+        cachedSummary?.packages.some((pkg) => isExcludedPackage(pkg.name)),
+    );
+    const sanitizedCachedSummary = cachedSummary ? sanitizeStatsSummary(cachedSummary) : null;
+
     const currentUtcEnd = getUtcWeekWindow().end;
     const nowMs = Date.now();
     const cachedAgeMs = cachedSummary?.updatedAt
@@ -81,32 +88,32 @@ export const onRequest: PagesFunction<CFContext["env"]> = async (context) => {
         "Cache-Control": "public, max-age=300, stale-while-revalidate=3600",
     };
 
-    if (!forceRefresh && cachedSummary && sameUtcDay && cachedAgeMs < FRESH_TTL_MS) {
-        return json(200, cachedSummary, {
+    if (!forceRefresh && !cachedHasExcluded && sanitizedCachedSummary && sameUtcDay && cachedAgeMs < FRESH_TTL_MS) {
+        return json(200, sanitizedCachedSummary, {
             ...responseHeaders,
             "X-Stats-Cache": "HIT",
         });
     }
 
-    if (!forceRefresh && cachedSummary && cachedAgeMs < STALE_REVALIDATE_MAX_MS) {
+    if (!forceRefresh && !cachedHasExcluded && sanitizedCachedSummary && cachedAgeMs < STALE_REVALIDATE_MAX_MS) {
         context.waitUntil(
-            refreshAndPersist(kv, cachedSummary, historicalYears).catch(() => undefined),
+            refreshAndPersist(kv, sanitizedCachedSummary, historicalYears).catch(() => undefined),
         );
-        return json(200, cachedSummary, {
+        return json(200, sanitizedCachedSummary, {
             ...responseHeaders,
             "X-Stats-Cache": "STALE",
         });
     }
 
     try {
-        const fresh = await refreshAndPersist(kv, cachedSummary, historicalYears);
+        const fresh = await refreshAndPersist(kv, sanitizedCachedSummary, historicalYears);
         return json(200, fresh, {
             ...responseHeaders,
             "X-Stats-Cache": "MISS",
         });
     } catch (error) {
-        if (cachedSummary) {
-            return json(200, cachedSummary, {
+        if (sanitizedCachedSummary) {
+            return json(200, sanitizedCachedSummary, {
                 ...responseHeaders,
                 "X-Stats-Cache": "FALLBACK",
             });

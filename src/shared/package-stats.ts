@@ -1,6 +1,7 @@
 import {
     ALL_PACKAGE_NAMES,
     getSitePackageMeta,
+    isExcludedPackage,
     isSitePackage,
     PEACE2074_PACKAGE_NAME,
     PINNED_PACKAGE_NAMES,
@@ -239,7 +240,7 @@ export async function fetchPeace2074AppStatsOnly(timeoutMs = 4000): Promise<Peac
 }
 
 export async function fetchMaintainerNpmPackageNames(maintainer = NPM_MAINTAINER): Promise<string[]> {
-    const fallbackNpmNames = ALL_PACKAGE_NAMES.filter((name) => !isSitePackage(name));
+    const fallbackNpmNames = ALL_PACKAGE_NAMES.filter((name) => !isSitePackage(name) && !isExcludedPackage(name));
     const result = await fetchJsonWithRetry(
         `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(`maintainer:${maintainer}`)}&size=250`,
         { retries: 2, baseDelayMs: 300, timeoutMs: 8000 },
@@ -256,10 +257,48 @@ export async function fetchMaintainerNpmPackageNames(maintainer = NPM_MAINTAINER
             const pkg = readRecord(entry, "package");
             return pkg ? readString(pkg, "name") : undefined;
         })
-        .filter((name): name is string => typeof name === "string" && name.length > 0 && !isSitePackage(name));
+        .filter((name): name is string =>
+            typeof name === "string"
+            && name.length > 0
+            && !isSitePackage(name)
+            && !isExcludedPackage(name)
+        );
 
     const merged = new Set<string>([...fallbackNpmNames, ...discovered]);
     return [...merged];
+}
+
+export function sanitizeStatsSummary(summary: StatsSummaryResponse): StatsSummaryResponse {
+    const packages = summary.packages.filter((pkg) => !isExcludedPackage(pkg.name));
+
+    let npmDownloadsWeek = 0;
+    let npmDownloadsAllTime = 0;
+    let peace2074DownloadsWeek = 0;
+    let peace2074DownloadsAllTime = 0;
+    let npmPackageCount = 0;
+
+    for (const pkg of packages) {
+        if (pkg.name === PEACE2074_PACKAGE_NAME) {
+            peace2074DownloadsWeek += pkg.downloadsWeek;
+            peace2074DownloadsAllTime += pkg.downloadsTotal;
+        } else if (!isSitePackage(pkg.name)) {
+            npmDownloadsWeek += pkg.downloadsWeek;
+            npmDownloadsAllTime += pkg.downloadsTotal;
+            npmPackageCount += 1;
+        }
+    }
+
+    return {
+        ...summary,
+        totalDownloadsWeek: npmDownloadsWeek + peace2074DownloadsWeek,
+        totalDownloadsAllTime: npmDownloadsAllTime + peace2074DownloadsAllTime,
+        npmDownloadsWeek,
+        npmDownloadsAllTime,
+        peace2074DownloadsWeek,
+        peace2074DownloadsAllTime,
+        npmPackageCount,
+        packages,
+    };
 }
 
 function mergeHistoricalYearCaches(extra: HistoricalYearCache | null | undefined): HistoricalYearCache {
@@ -288,16 +327,27 @@ interface ParsedRegistryMeta {
     readme?: string;
 }
 
-export async function fetchNpmRegistryMeta(
+type RegistryLookupResult =
+    | { status: "ok"; meta: ParsedRegistryMeta }
+    | { status: "not_found" }
+    | { status: "error" };
+
+export async function fetchNpmRegistryLookup(
     name: string,
     includeReadme = false,
-): Promise<ParsedRegistryMeta | null> {
+): Promise<RegistryLookupResult> {
     const result = await fetchJsonWithRetry(
         `https://registry.npmjs.org/${encodeURIComponent(name)}`,
         { retries: 2, baseDelayMs: 300, timeoutMs: 8000 },
     );
-    if (!result || result.status !== 200 || !isRecord(result.data)) {
-        return null;
+    if (!result) {
+        return { status: "error" };
+    }
+    if (result.status === 404) {
+        return { status: "not_found" };
+    }
+    if (result.status !== 200 || !isRecord(result.data)) {
+        return { status: "error" };
     }
 
     const metaRecord = result.data;
@@ -305,6 +355,12 @@ export async function fetchNpmRegistryMeta(
     const versions = readRecord(metaRecord, "versions") ?? {};
     const timeRecord = readRecord(metaRecord, "time") ?? {};
     const latest = readString(distTags, "latest") || Object.keys(versions).pop() || "";
+
+    // Unpublished npm packages either return 404 or a tombstone with no versions / time.unpublished.
+    if (!latest || (Object.keys(versions).length === 0 && timeRecord.unpublished !== undefined)) {
+        return { status: "not_found" };
+    }
+
     const versionMeta = readRecord(versions, latest) ?? {};
     const createdRaw = readString(timeRecord, "created");
     const created = createdRaw ? createdRaw.slice(0, 10) : undefined;
@@ -330,7 +386,15 @@ export async function fetchNpmRegistryMeta(
         parsed.readme = readme;
     }
 
-    return parsed;
+    return { status: "ok", meta: parsed };
+}
+
+export async function fetchNpmRegistryMeta(
+    name: string,
+    includeReadme = false,
+): Promise<ParsedRegistryMeta | null> {
+    const lookup = await fetchNpmRegistryLookup(name, includeReadme);
+    return lookup.status === "ok" ? lookup.meta : null;
 }
 
 export async function fetchNpmPackageDownloads(
@@ -421,7 +485,9 @@ export async function buildPackageStatsSummary(options: BuildStatsOptions = {}):
 
     const previousByName = new Map<string, PackageStatsItem>();
     for (const item of options.previousSummary?.packages ?? []) {
-        previousByName.set(item.name, item);
+        if (!isExcludedPackage(item.name)) {
+            previousByName.set(item.name, item);
+        }
     }
 
     const [npmNames, peace2074AppStats] = await Promise.all([
@@ -471,7 +537,11 @@ export async function buildPackageStatsSummary(options: BuildStatsOptions = {}):
     // 2. npm packages fetched with gentle pacing so api.npmjs.org never rate-limits us.
     for (const name of npmNames) {
         const previous = previousByName.get(name);
-        const registryMeta = await fetchNpmRegistryMeta(name, false);
+        const registryLookup = await fetchNpmRegistryLookup(name, false);
+        if (registryLookup.status === "not_found") {
+            continue;
+        }
+        const registryMeta = registryLookup.status === "ok" ? registryLookup.meta : null;
         const created = registryMeta?.created ?? previous?.created;
         const downloads = await fetchNpmPackageDownloads(name, created, historicalYears, now);
         if (downloads?.historicalYearsChanged) {

@@ -337,6 +337,14 @@ export const ALL_PACKAGE_NAMES = [
     "@waelio/realdb",
 ] as const;
 
+export const EXCLUDED_PACKAGE_NAMES = [
+    "@waelio/ustore-core",
+] as const;
+
+export function isExcludedPackage(name: string): boolean {
+    return (EXCLUDED_PACKAGE_NAMES as readonly string[]).includes(name);
+}
+
 export const CHAT_PACKAGE_NAME = "@waelio/chat";
 export const CHAT_PACKAGE_URL = "/chat";
 export const PEACE2074_PACKAGE_NAME = "peace2074.com";

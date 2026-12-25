@@ -6,6 +6,7 @@ import { useThemeMode } from "./shared/theme.ts";
 import {
     ALL_PACKAGE_NAMES,
     getSitePackageMeta,
+    isExcludedPackage,
     isSitePackage,
     PEACE2074_PACKAGE_NAME,
 } from "./package-marketing.ts";
@@ -14,6 +15,7 @@ import {
     buildPackageStatsSummary,
     fetchNpmPackageDownloads,
     fetchNpmRegistryMeta,
+    sanitizeStatsSummary,
     type NpmRepository,
     type PackageStatsItem,
     type StatsSummaryResponse,
@@ -50,7 +52,7 @@ interface PackageDefinition {
 }
 
 const LOADING_PACKAGE_STATE: PackageState = { status: "loading" };
-const STATS_STORAGE_KEY = "waelio-stats-summary-v2";
+const STATS_STORAGE_KEY = "waelio-stats-summary-v3";
 
 function buildPackageDefinitions(names: string[]): PackageDefinition[] {
     const seen = new Set<string>();
@@ -80,7 +82,7 @@ function readCachedSummary(): StatsSummaryResponse | null {
         if (!raw) return null;
         const parsed = JSON.parse(raw) as Partial<StatsSummaryResponse>;
         if (parsed && parsed.ok === true && Array.isArray(parsed.packages) && parsed.packages.length > 0) {
-            return parsed as StatsSummaryResponse;
+            return sanitizeStatsSummary(parsed as StatsSummaryResponse);
         }
         return null;
     } catch {
@@ -100,10 +102,11 @@ function summaryToStates(summary: StatsSummaryResponse): {
     definitions: PackageDefinition[];
     packages: Record<string, PackageState>;
 } {
-    const definitions = buildPackageDefinitions(summary.packages.map((pkg) => pkg.name));
+    const cleanSummary = sanitizeStatsSummary(summary);
+    const definitions = buildPackageDefinitions(cleanSummary.packages.map((pkg) => pkg.name));
     const packages: Record<string, PackageState> = {};
 
-    for (const item of summary.packages) {
+    for (const item of cleanSummary.packages) {
         const meta: NpmMeta = {
             name: item.name,
             description: item.description,
@@ -137,7 +140,7 @@ async function fetchStatsSummaryFromApi(): Promise<StatsSummaryResponse | null> 
         }
         const payload = (await response.json()) as Partial<StatsSummaryResponse>;
         if (payload && payload.ok === true && Array.isArray(payload.packages) && payload.packages.length > 0) {
-            return payload as StatsSummaryResponse;
+            return sanitizeStatsSummary(payload as StatsSummaryResponse);
         }
         return null;
     } catch {
@@ -423,6 +426,16 @@ function App(): ReactNode {
                 const defs = buildPackageDefinitions([specificPackageName]);
                 setPackageDefinitions(defs);
                 setPackages(buildInitialPackageState(defs));
+
+                if (isExcludedPackage(specificPackageName)) {
+                    setPackages({
+                        [specificPackageName]: {
+                            status: "error",
+                            error: `${specificPackageName} has been removed from waelio.com.`,
+                        },
+                    });
+                    return;
+                }
 
                 try {
                     const cachedSummary = readCachedSummary() ?? (await fetchStatsSummaryFromApi());

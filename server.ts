@@ -25,6 +25,7 @@ import type {
     MeResponse,
 } from "./src/shared/auth.ts";
 import type { AgentConfigResponse } from "./src/shared/agent.ts";
+import { isExcludedPackage } from "./src/package-marketing.ts";
 import {
     buildPackageStatsSummary,
     getUtcWeekWindow,
@@ -464,6 +465,10 @@ const server = createServer(async (req, res) => {
         const name = requestUrl.searchParams.get("name");
         if (!name) {
             sendText(res, 400, "Missing ?name");
+            return;
+        }
+        if (isExcludedPackage(name)) {
+            sendText(res, 404, "Package not found");
             return;
         }
 
