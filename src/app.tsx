@@ -52,7 +52,7 @@ interface PackageDefinition {
 }
 
 const LOADING_PACKAGE_STATE: PackageState = { status: "loading" };
-const STATS_STORAGE_KEY = "waelio-stats-summary-v3";
+const STATS_STORAGE_KEY = "waelio-stats-summary-v4";
 
 function buildPackageDefinitions(names: string[]): PackageDefinition[] {
     const seen = new Set<string>();
@@ -299,14 +299,18 @@ function DownloadsSummary(props: {
     const states = props.packageDefinitions.map((definition) => props.packages[definition.key] ?? LOADING_PACKAGE_STATE);
     const loadedStates = states.filter(isLoadedPackageState);
     const errorCount = states.filter(isErrorPackageState).length;
+    const npmStates = loadedStates.filter((state) => !isSitePackage(state.meta.name));
+    const peace2074State = loadedStates.find((state) => state.meta.name === PEACE2074_PACKAGE_NAME);
+    const npmAllTime = npmStates.reduce(
+        (sum, state) => sum + (state.meta.downloadsTotal ?? 0),
+        0,
+    );
+    const peace2074AllTime = peace2074State?.meta.downloadsTotal ?? 0;
     const totalWeeklyDownloads = loadedStates.reduce(
         (sum, state) => sum + (state.meta.downloadsWeek ?? 0),
         0,
     );
-    const totalAllTimeDownloads = loadedStates.reduce(
-        (sum, state) => sum + (state.meta.downloadsTotal ?? 0),
-        0,
-    );
+    const totalAllTimeDownloads = npmAllTime + peace2074AllTime;
     const npmPackageCount = props.packageDefinitions.filter((d) => !isSitePackage(d.key)).length;
     const allLoaded = loadedStates.length === props.packageDefinitions.length;
 
@@ -315,7 +319,7 @@ function DownloadsSummary(props: {
         : "rolling 7-day UTC window";
 
     const caption = allLoaded
-        ? `${npmPackageCount} npm packages + peace2074.com · each counted once`
+        ? `${npmPackageCount} npm packages (${formatDownloads(npmAllTime)}) + peace2074.com (${formatDownloads(peace2074AllTime)}+ views)`
         : `${loadedStates.length}/${props.packageDefinitions.length} packages loaded`;
     const meta = errorCount > 0
         ? `${errorCount} package${errorCount === 1 ? "" : "s"} could not be loaded right now.`

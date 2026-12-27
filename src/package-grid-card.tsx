@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { getSitePackageConfig, isSitePackage, packageLink } from "./package-marketing.ts";
+import { getSitePackageConfig, isSitePackage, packageLink, PEACE2074_PACKAGE_NAME } from "./package-marketing.ts";
+import { PEACE2074_VERIFIED_COUNTRIES } from "./shared/package-stats.ts";
 
 type PackageState =
     | { status: "loading" }
@@ -72,6 +73,7 @@ export function PackageGridCard(props: {
     }
 
     const { meta } = state;
+    const isPeace2074 = meta.name === PEACE2074_PACKAGE_NAME;
     const showTotal = typeof meta.downloadsTotal === "number" && meta.downloadsTotal > 0;
     const showWeekly = !sitePackage || (meta.downloadsWeek ?? 0) > 0;
 
@@ -90,7 +92,14 @@ export function PackageGridCard(props: {
             <div className="package-grid-card-meta">
                 <span>{sitePackage ? (siteConfig?.metaRight ?? "Web app") : `v${meta.version || "—"}`}</span>
                 {showWeekly && <span>{formatDownloads(meta.downloadsWeek)}/wk</span>}
-                {showTotal && <span>{formatDownloads(meta.downloadsTotal)} total</span>}
+                {showTotal && (
+                    <span>
+                        {isPeace2074
+                            ? `${formatDownloads(meta.downloadsTotal)}+ views`
+                            : `${formatDownloads(meta.downloadsTotal)} total`}
+                    </span>
+                )}
+                {isPeace2074 && <span>{PEACE2074_VERIFIED_COUNTRIES} countries</span>}
             </div>
             <span className="package-grid-card-cta">
                 {sitePackage

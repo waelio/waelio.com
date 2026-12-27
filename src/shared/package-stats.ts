@@ -67,6 +67,14 @@ const NPM_MAINTAINER = "waelio";
 const PEACE2074_STATS_URL = "https://peace2074.com/api/stats/offline-recitation";
 
 /**
+ * Verified all-time page views baseline for peace2074.com from Google Analytics
+ * (PeaceSite / G-XN9FGVQBKX, Property 409321858, through 2026-12-27: 13,865 views across 14 countries).
+ * Live activity reported by peace2074.com adds on top of this immutable historical floor.
+ */
+export const PEACE2074_VERIFIED_VIEWS_BASELINE = 13865;
+export const PEACE2074_VERIFIED_COUNTRIES = 14;
+
+/**
  * Immutable npm download totals for completed calendar years through 2025.
  * Historical years never change on npm, so seeding these avoids dozens of
  * redundant API calls on cold caches and prevents npm 429 rate-limiting.
@@ -269,7 +277,16 @@ export async function fetchMaintainerNpmPackageNames(maintainer = NPM_MAINTAINER
 }
 
 export function sanitizeStatsSummary(summary: StatsSummaryResponse): StatsSummaryResponse {
-    const packages = summary.packages.filter((pkg) => !isExcludedPackage(pkg.name));
+    const packages = summary.packages
+        .filter((pkg) => !isExcludedPackage(pkg.name))
+        .map((pkg) =>
+            pkg.name === PEACE2074_PACKAGE_NAME
+                ? {
+                    ...pkg,
+                    downloadsTotal: Math.max(pkg.downloadsTotal, PEACE2074_VERIFIED_VIEWS_BASELINE),
+                }
+                : pkg
+        );
 
     let npmDownloadsWeek = 0;
     let npmDownloadsAllTime = 0;
@@ -508,15 +525,18 @@ export async function buildPackageStatsSummary(options: BuildStatsOptions = {}):
 
         if (pinnedName === PEACE2074_PACKAGE_NAME) {
             if (peace2074AppStats) {
+                const liveTotal = Math.max(peace2074AppStats.downloadsTotal, peace2074AppStats.downloadsWeek);
                 downloadsWeek = peace2074AppStats.downloadsWeek;
                 downloadsTotal = Math.max(
-                    peace2074AppStats.downloadsTotal,
-                    peace2074AppStats.downloadsWeek,
+                    PEACE2074_VERIFIED_VIEWS_BASELINE + liveTotal,
                     previous?.downloadsTotal ?? 0,
                 );
-            } else if (previous) {
-                downloadsWeek = previous.downloadsWeek;
-                downloadsTotal = previous.downloadsTotal;
+            } else {
+                downloadsWeek = previous?.downloadsWeek ?? 0;
+                downloadsTotal = Math.max(
+                    PEACE2074_VERIFIED_VIEWS_BASELINE,
+                    previous?.downloadsTotal ?? 0,
+                );
             }
         }
 

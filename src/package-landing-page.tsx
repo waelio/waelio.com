@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { getPackageMarketing, getSitePackageConfig, isSitePackage, packageLink } from "./package-marketing.ts";
+import { PEACE2074_VERIFIED_COUNTRIES } from "./shared/package-stats.ts";
 import { ReadmeMarkdown } from "./readme-markdown.tsx";
 
 interface NpmMeta {
@@ -137,14 +138,16 @@ export function PackageLandingPage(props: { meta: NpmMeta }): ReactNode {
                     <div className="package-landing-stat">
                         <span className="package-landing-stat-label">
                             {sitePackage && meta.name === "peace2074.com"
-                                ? "Weekly activity (UTC)"
+                                ? ((meta.downloadsWeek ?? 0) > 0 ? "Weekly activity (UTC)" : "Global reach")
                                 : sitePackage
                                     ? "Access"
                                     : "Weekly downloads (UTC)"}
                         </span>
                         <span className="package-landing-stat-value">
                             {sitePackage && meta.name === "peace2074.com"
-                                ? `${formatDownloads(meta.downloadsWeek)} this week`
+                                ? ((meta.downloadsWeek ?? 0) > 0
+                                    ? `${formatDownloads(meta.downloadsWeek)} this week`
+                                    : `${PEACE2074_VERIFIED_COUNTRIES} countries`)
                                 : sitePackage
                                     ? "Home screen"
                                     : formatDownloads(meta.downloadsWeek)}
@@ -153,10 +156,12 @@ export function PackageLandingPage(props: { meta: NpmMeta }): ReactNode {
                     {(!sitePackage || meta.name === "peace2074.com") && (
                         <div className="package-landing-stat">
                             <span className="package-landing-stat-label">
-                                {sitePackage ? "All-time activity" : "All-time downloads"}
+                                {sitePackage ? "All-time views (GA4)" : "All-time downloads"}
                             </span>
                             <span className="package-landing-stat-value">
-                                {formatDownloads(meta.downloadsTotal)}
+                                {sitePackage
+                                    ? `${formatDownloads(meta.downloadsTotal)}+`
+                                    : formatDownloads(meta.downloadsTotal)}
                             </span>
                         </div>
                     )}

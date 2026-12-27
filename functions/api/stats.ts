@@ -15,7 +15,7 @@ import {
     type StatsSummaryResponse,
 } from "../../src/shared/package-stats.ts";
 
-const KV_SUMMARY_KEY = "stats:v2:summary";
+const KV_SUMMARY_KEY = "stats:v3:summary";
 const KV_YEARS_KEY = "stats:v2:years";
 const FRESH_TTL_MS = 60 * 60 * 1000; // 1 hour fresh window
 const STALE_REVALIDATE_MAX_MS = 6 * 60 * 60 * 1000; // Serve stale immediately + background refresh up to 6 hours
